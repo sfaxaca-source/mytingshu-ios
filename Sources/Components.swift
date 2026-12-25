@@ -193,8 +193,8 @@ struct CarouselSection: View {
             .padding(.horizontal, Theme.Space.page)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: Theme.Space.gridGap) {
-                    ForEach(books) { book in
+                LazyHStack(alignment: .top, spacing: Theme.Space.gridGap) {
+                    ForEach(Array(books.prefix(30))) { book in
                         NavigationLink(value: book) {
                             VStack(alignment: .leading, spacing: 6) {
                                 CoverImage(url: book.cover, side: coverSide, radius: Theme.Radius.coverGrid)

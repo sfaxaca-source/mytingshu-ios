@@ -50,28 +50,96 @@ struct EpisodeDrawer: View {
     /// 拉下一页：列表滑到底时自动触发（=「不滑动不加载」）
     let onLoadMore: () -> Void
 
+    /// 大长篇按每 100 集分段渲染，彻底避免千集目录在 SwiftUI ScrollView 里卡死主线程
+    private let pageSize = 100
+    @State private var selectedChunk = 0
+
+    private var chunkCount: Int {
+        guard !episodes.isEmpty else { return 0 }
+        return (episodes.count + pageSize - 1) / pageSize
+    }
+
+    private var activeChunk: Int {
+        guard chunkCount > 0 else { return 0 }
+        return min(max(0, selectedChunk), chunkCount - 1)
+    }
+
+    private var visibleRange: Range<Int> {
+        guard !episodes.isEmpty else { return 0..<0 }
+        if chunkCount <= 1 { return 0..<episodes.count }
+        let start = activeChunk * pageSize
+        let end = min(start + pageSize, episodes.count)
+        return start..<end
+    }
+
     var body: some View {
-        // 注：这里曾有「缓存接下来 10 集」批量下载按钮，已按用户要求移除 ——
-        // 连续拉多个音频最容易招源站风控。单集下载（每行那个 ↓）保留：
-        // 它和"点开这一集播放"是同一个请求量级，不额外增加风险。
         VStack(spacing: 0) {
+            if chunkCount > 1 {
+                chunkBar
+                Rectangle()
+                    .fill(Theme.separator)
+                    .frame(height: 0.5)
+            }
+
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(episodes.enumerated()), id: \.offset) { index, episode in
-                            row(index: index, episode: episode)
+                        ForEach(Array(visibleRange), id: \.self) { index in
+                            row(index: index, episode: episodes[index])
                                 .id(index)
                         }
-                        loadMoreRow
+                        if activeChunk == max(0, chunkCount - 1) {
+                            loadMoreRow
+                        }
                     }
                 }
                 .onAppear {
-                    if let currentIndex, episodes.indices.contains(currentIndex) {
+                    syncChunkToCurrent()
+                    if let currentIndex, visibleRange.contains(currentIndex) {
                         proxy.scrollTo(currentIndex, anchor: .center)
                     }
                 }
+                .onChange(of: currentIndex) { _ in
+                    syncChunkToCurrent()
+                }
+                .onChange(of: episodes.count) { _ in
+                    syncChunkToCurrent()
+                }
             }
         }
+    }
+
+    /// 顶部 100 集分段条（仅超过 100 集时出现）
+    private var chunkBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 8) {
+                ForEach(Array(0..<chunkCount), id: \.self) { chunk in
+                    let start = chunk * pageSize + 1
+                    let end = min((chunk + 1) * pageSize, episodes.count)
+                    let selected = chunk == activeChunk
+                    Button {
+                        selectedChunk = chunk
+                    } label: {
+                        Text("\(start)-\(end)")
+                            .font(Theme.caption)
+                            .foregroundColor(selected ? Theme.text1 : Theme.text2)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule().fill(selected ? Theme.accent : Theme.bg)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, Theme.Space.page)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func syncChunkToCurrent() {
+        guard let currentIndex, currentIndex >= 0, currentIndex < episodes.count, chunkCount > 1 else { return }
+        selectedChunk = currentIndex / pageSize
     }
 
     // MARK: 懒加载：滑到底才拉下一页（大长篇的目录页数很多，一次拉完会等几十秒还会被 429）

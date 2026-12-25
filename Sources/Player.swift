@@ -805,6 +805,9 @@ final class LibraryStore: ObservableObject {
         duration: Double,
         forceSave: Bool = false
     ) {
+        let now = Date()
+        // 非强制保存时每 5 秒才更新一次 @Published history 并落盘，避免每秒触发全 App 视图重绘导致长目录卡顿
+        guard forceSave || now.timeIntervalSince(lastProgressPersistAt) >= 5.0 else { return }
         guard let i = history.firstIndex(where: { $0.book.bookURL == bookURL }) else { return }
         let safePos = position.isFinite ? max(0, position) : 0
         let safeDur = duration.isFinite ? max(0, duration) : 0
@@ -813,13 +816,9 @@ final class LibraryStore: ObservableObject {
         if !episodeURL.isEmpty { history[i].episodeURL = episodeURL }
         history[i].position = safePos
         if safeDur > 0 { history[i].duration = safeDur }
-        history[i].updatedAt = Date()
-
-        let now = Date()
-        if forceSave || now.timeIntervalSince(lastProgressPersistAt) >= 3.0 {
-            lastProgressPersistAt = now
-            save()
-        }
+        history[i].updatedAt = now
+        lastProgressPersistAt = now
+        save()
     }
 
     func clearHistory() { history = []; save() }

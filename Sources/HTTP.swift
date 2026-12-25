@@ -324,7 +324,12 @@ extension Optional where Wrapped == String {
 /// 那些解析就跑在主线程上 —— 真机表现是：**转圈时返回键按不动，20 秒后被 iOS 看门狗杀掉**（假死退出）。
 /// 搜索/发现页因为写在 `withTaskGroup` 的子任务里，本来就不在主线程，所以不受影响。
 func offMain<T>(_ work: @escaping () async throws -> T) async throws -> T {
-    try await Task.detached(priority: .userInitiated) { try await work() }.value
+    let task = Task.detached(priority: .userInitiated) { try await work() }
+    return try await withTaskCancellationHandler {
+        try await task.value
+    } onCancel: {
+        task.cancel()
+    }
 }
 
 /// 给任意 async 操作套一个超时（避免某个源卡住拖垮整体）

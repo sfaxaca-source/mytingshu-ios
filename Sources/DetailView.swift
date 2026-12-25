@@ -311,7 +311,7 @@ struct DetailView: View {
             if !drawerCollapsed {
                 EpisodeDrawer(
                     episodes: detail.episodes,
-                    currentIndex: isCurrentBook ? player.index : nil,
+                    currentIndex: isCurrentBook ? player.index : historyEntry?.episodeIndex,
                     onSelect: { index in
                         let savedPos: Double
                         if let entry = historyEntry,

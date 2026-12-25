@@ -660,8 +660,13 @@ struct Pan115Item: Sendable {
     var isDirectory: Bool { fid.isEmpty }
 
     var effectiveExtension: String {
-        let fromName = URL(fileURLWithPath: name).pathExtension.lowercased()
-        return fromName.isEmpty ? ext.lowercased() : fromName
+        if let dot = name.lastIndex(of: ".") {
+            let after = name[name.index(after: dot)...]
+            if !after.isEmpty && !after.contains("/") {
+                return after.lowercased()
+            }
+        }
+        return ext.lowercased()
     }
 
     var isAudio: Bool {
@@ -826,10 +831,12 @@ final class Pan115API {
 
     // MARK: - 目录浏览（强制分页 + 限流延迟 + 短期缓存）
 
-    func listPage(cid: String, offset: Int, limit: Int = 1150) async throws -> (items: [Pan115Item], totalCount: Int) {
+    func listPage(cid: String, offset: Int, limit: Int = 1150, useNatsortHost: Bool = false) async throws -> (items: [Pan115Item], totalCount: Int) {
         try ensureLoggedIn()
+        try Task.checkCancellation()
         let targetCid = cid.isEmpty ? "0" : cid
-        var comps = URLComponents(string: "https://webapi.115.com/files")!
+        let baseURL = useNatsortHost ? "https://aps.115.com/natsort/files.php" : "https://webapi.115.com/files"
+        var comps = URLComponents(string: baseURL)!
         comps.queryItems = [
             URLQueryItem(name: "aid", value: "1"),
             URLQueryItem(name: "cid", value: targetCid),
@@ -839,16 +846,28 @@ final class Pan115API {
             URLQueryItem(name: "show_dir", value: "1"),
             URLQueryItem(name: "limit", value: String(min(1150, max(1, limit)))),
             URLQueryItem(name: "snap", value: "0"),
-            URLQueryItem(name: "natsort", value: "0"),
+            URLQueryItem(name: "natsort", value: useNatsortHost ? "1" : "0"),
             URLQueryItem(name: "record_open_time", value: "1"),
             URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "fc_mix", value: "0")
         ]
 
         let (data, http) = try await rawRequest(comps.url!.absoluteString, includeAuthCookie: true)
-        guard http.statusCode == 200 else { throw SourceError.http(http.statusCode, "webapi.115.com/files") }
+        guard http.statusCode == 200 else { throw SourceError.http(http.statusCode, baseURL) }
         let obj = try parseJSON(data, context: "读取 115 目录")
+
+        // 115 某些目录默认开启了自然排序，webapi.115.com/files 会返回 errNo=20130827，自动切 aps.115.com 重试
+        let errNo = Int(anyString(obj["errNo"])) ?? Int(anyString(obj["errno"])) ?? 0
+        if errNo == 20130827 && !useNatsortHost {
+            return try await listPage(cid: targetCid, offset: offset, limit: limit, useNatsortHost: true)
+        }
+
         try checkAPIStatus(obj, context: "读取目录(cid=\(targetCid))")
+
+        let returnedCid = anyString(obj["cid"])
+        if !returnedCid.isEmpty && returnedCid != targetCid {
+            throw SourceError.message("115 目录不存在或已被移动（目标 cid=\(targetCid)）")
+        }
 
         let count = Int(anyString(obj["count"])) ?? 0
         let rawList = (obj["data"] as? [[String: Any]]) ?? []
@@ -864,16 +883,20 @@ final class Pan115API {
         }
 
         let pageSize = 1150
+        let maxPages = 40
         var offset = 0
+        var pageIndex = 0
         var all: [Pan115Item] = []
 
-        while true {
+        while pageIndex < maxPages {
+            try Task.checkCancellation()
             if offset > 0 {
                 // 350ms～500ms 延迟，防高频分页触发风控
                 try await Task.sleep(nanoseconds: 420_000_000)
             }
             let (pageItems, totalCount) = try await listPage(cid: targetCid, offset: offset, limit: pageSize)
             all.append(contentsOf: pageItems)
+            pageIndex += 1
             if pageItems.isEmpty { break }
             offset += pageItems.count
             if offset >= totalCount { break }
@@ -1160,7 +1183,7 @@ final class Pan115Source: BookSource {
     }
 
     func books(in category: SourceCategory, page: Int) async throws -> [Book] {
-        guard page <= 1 else { return [] }
+        guard page >= 1 else { return [] }
         let catCid = extractCid(from: category.url, prefix: "pan115://cat/")
             ?? Pan115Config.shared.currentRootCid()
         let items = try await api.listAll(cid: catCid)
@@ -1171,11 +1194,11 @@ final class Pan115Source: BookSource {
         let audioFiles = items.filter { $0.isAudio && !$0.pickCode.isEmpty }
         let cover = items.first(where: { $0.isCoverImage })?.thumbURL ?? ""
 
-        var out: [Book] = []
+        var allBooks: [Book] = []
         if !audioFiles.isEmpty {
             let rootCid = Pan115Config.shared.currentRootCid()
             let title = (catCid == rootCid) ? "根目录音频" : category.title
-            out.append(Book(
+            allBooks.append(Book(
                 sourceId: id,
                 title: title,
                 author: "",
@@ -1188,7 +1211,7 @@ final class Pan115Source: BookSource {
 
         for folder in folders {
             let cachedCover = api.cachedItems(for: folder.cid)?.first(where: { $0.isCoverImage })?.thumbURL ?? ""
-            out.append(Book(
+            allBooks.append(Book(
                 sourceId: id,
                 title: folder.name,
                 author: "",
@@ -1198,7 +1221,13 @@ final class Pan115Source: BookSource {
                 intro: ""
             ))
         }
-        return out
+
+        // 每页 60 本切片返回，避免超大文件夹一次性塞入几百本书导致分类网格页卡顿
+        let perPage = 60
+        let start = (page - 1) * perPage
+        guard start < allBooks.count else { return [] }
+        let end = min(start + perPage, allBooks.count)
+        return Array(allBooks[start..<end])
     }
 
     func search(keyword: String, page: Int) async throws -> [Book] {
@@ -1267,12 +1296,15 @@ final class Pan115Source: BookSource {
             Episode(title: stripAudioExtension(item.name), url: "pan115://\(item.pickCode)")
         }
 
-        // 若当前目录只有分卷子目录（如 第一部/第二部），展开一级子目录并按自然序拼接章节
+        // 若当前目录只有分卷子目录（如 第一部/第二部），展开一级子目录并按自然序拼接章节（限制数量与耗时，避免卡死或超时）
         if episodes.isEmpty {
             let subFolders = items
                 .filter { $0.isDirectory && !$0.cid.isEmpty }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            for (idx, sub) in subFolders.prefix(15).enumerated() {
+            let startedAt = Date()
+            for (idx, sub) in subFolders.prefix(8).enumerated() {
+                try Task.checkCancellation()
+                if Date().timeIntervalSince(startedAt) > 12 { break }
                 if idx > 0 || !items.isEmpty {
                     try await Task.sleep(nanoseconds: 380_000_000)
                 }
@@ -1332,8 +1364,9 @@ final class Pan115Source: BookSource {
     }
 
     private func stripAudioExtension(_ filename: String) -> String {
-        let ext = URL(fileURLWithPath: filename).pathExtension
+        guard let dot = filename.lastIndex(of: ".") else { return filename }
+        let ext = filename[filename.index(after: dot)...]
         guard !ext.isEmpty, Pan115Item.audioExtensions.contains(ext.lowercased()) else { return filename }
-        return String(filename.dropLast(ext.count + 1))
+        return String(filename[..<dot])
     }
 }
