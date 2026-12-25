@@ -180,9 +180,7 @@ struct PlayerScreen: View {
     }
 
     private func timeText(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "00:00" }
-        let total = Int(seconds)
-        return String(format: "%02d:%02d", total / 60, total % 60)
+        formatPlaybackTime(seconds)
     }
 
     // MARK: 主控（中间是白色**实心**圆 + 黑三角；系统那个带圆圈线的播放符号是线框圆，不能用）

@@ -10,6 +10,7 @@ import WebKit
 /// 放在每个页签内容的底部（不贴在 TabView 上），这样不会盖住底部 dock 栏。
 struct MiniPlayerBar: View {
     @ObservedObject var player = PlayerEngine.shared
+    @ObservedObject var library = LibraryStore.shared
     @State private var showFull = false
 
     var body: some View {
@@ -43,6 +44,49 @@ struct MiniPlayerBar: View {
             .padding(.horizontal, Theme.Space.page)
             .padding(.bottom, Theme.Space.row)
             .fullScreenCover(isPresented: $showFull) { PlayerScreen() }
+        } else if let last = library.lastPlayed {
+            // 冷启动未开播时，底部胶囊直接提供一键「继续播放」（带上次精确秒数）
+            HStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    CoverImage(url: last.book.cover, side: 40, radius: Theme.Radius.coverMini)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(last.book.title)
+                            .font(Theme.metaSmall)
+                            .foregroundColor(Theme.text1)
+                            .lineLimit(1)
+                        Text(last.position > 1 ? "继续 · 第\(last.episodeIndex + 1)集 \(formatPlaybackTime(last.position))" : "继续 · 第\(last.episodeIndex + 1)集")
+                            .font(Theme.caption)
+                            .foregroundColor(Theme.text2)
+                            .lineLimit(1)
+                    }
+
+                    if player.isResuming {
+                        ProgressView()
+                            .scaleEffect(0.75)
+                            .tint(Theme.accent)
+                            .frame(width: 30, height: 30)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(Theme.accent)
+                            .frame(width: 30, height: 30)
+                    }
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Theme.surface))
+                .contentShape(Capsule())
+                .onTapGesture {
+                    guard !player.isResuming else { return }
+                    Task { await player.resume(last) }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.Space.page)
+            .padding(.bottom, Theme.Space.row)
         }
     }
 }
@@ -132,22 +176,28 @@ struct WebView: UIViewRepresentable {
 
 struct HistoryView: View {
     @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var player = PlayerEngine.shared
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
         NavigationView {
             List {
                 ForEach(library.history) { h in
                     Button {
                         Task {
-                            guard let src = SourceRegistry.source(withId: h.book.sourceId) else { return }
-                            if let d = try? await offMain({ try await src.detail(for: h.book) }) {
-                                PlayerEngine.shared.play(book: h.book, episodes: d.episodes, startAt: h.episodeIndex)
-                            }
+                            await player.resume(h)
+                            if player.resumeError == nil { dismiss() }
                         }
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(h.book.title).font(.subheadline)
-                            Text("听到：\(h.episodeTitle.isEmpty ? "第 \(h.episodeIndex + 1) 集" : h.episodeTitle)")
-                                .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(h.book.title).font(.subheadline)
+                                Text("听到：\(h.progressSummary)")
+                                    .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "play.circle.fill")
+                                .foregroundColor(.blue)
                         }
                     }
                     .buttonStyle(.plain)

@@ -8,6 +8,7 @@ import SwiftUI
 
 struct ShelfView: View {
     @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var player = PlayerEngine.shared
 
     @State private var editing = false
     @State private var showClearConfirm = false
@@ -27,6 +28,10 @@ struct ShelfView: View {
                         showSearch = true
                     }
                     .padding(.top, 8)
+
+                    if let last = library.lastPlayed {
+                        continuePlayingCard(last)
+                    }
 
                     header
 
@@ -80,6 +85,85 @@ struct ShelfView: View {
                 }
             }
         }
+    }
+
+    /// 书架顶部「继续播放」卡片：显示上次听到的书名、集数与精确秒数，一键续播
+    private func continuePlayingCard(_ entry: LibraryStore.HistoryEntry) -> some View {
+        let isCurrent = player.book?.bookURL == entry.book.bookURL
+        let livePos = isCurrent ? player.position : entry.position
+        let liveEpIndex = isCurrent ? player.index : entry.episodeIndex
+        let liveEpTitle = (isCurrent ? player.currentEpisode?.title : nil) ?? entry.episodeTitle
+        let epLabel = liveEpTitle.isEmpty ? "第 \(liveEpIndex + 1) 集" : "第 \(liveEpIndex + 1) 集 · \(liveEpTitle)"
+        let timeLabel = livePos > 1 ? formatPlaybackTime(livePos) : "00:00"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                NavigationLink(value: entry.book) {
+                    HStack(spacing: 12) {
+                        CoverImage(url: entry.book.cover, side: 52, radius: Theme.Radius.coverList)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(isCurrent && player.isPlaying ? "正在播放" : "继续播放")
+                                .font(Theme.caption)
+                                .foregroundColor(Theme.accent)
+
+                            Text(entry.book.title)
+                                .font(Theme.listTitle)
+                                .foregroundColor(Theme.text1)
+                                .lineLimit(1)
+
+                            Text("\(epLabel) · \(timeLabel)")
+                                .font(Theme.metaSmall)
+                                .foregroundColor(Theme.text2)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    if isCurrent, player.isPlaying {
+                        player.toggle()
+                    } else {
+                        Task { await player.resume(entry) }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if player.isResuming {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                                .tint(Theme.text1)
+                        } else {
+                            Image(systemName: (isCurrent && player.isPlaying) ? "pause.fill" : "play.fill")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        Text((isCurrent && player.isPlaying) ? "暂停" : "继续")
+                            .font(Theme.metaSmall)
+                    }
+                    .foregroundColor(Theme.text1)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(Capsule().fill(Theme.accent))
+                }
+                .buttonStyle(.plain)
+                .disabled(player.isResuming)
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                    .fill(Theme.surface)
+            )
+
+            if let err = player.resumeError, !err.isEmpty {
+                Text(err)
+                    .font(Theme.caption)
+                    .foregroundColor(Theme.danger)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .padding(.horizontal, Theme.Space.page)
     }
 
     /// 标题行：大标题 + 三个蓝色文字动作（截图 01 / 07）

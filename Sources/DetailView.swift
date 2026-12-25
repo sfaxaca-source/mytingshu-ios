@@ -35,8 +35,16 @@ struct DetailView: View {
 
     private var isCurrentBook: Bool { player.book?.bookURL == book.bookURL }
 
-    private var listenedIndex: Int? {
-        library.history.first(where: { $0.book.bookURL == book.bookURL })?.episodeIndex
+    private var historyEntry: LibraryStore.HistoryEntry? {
+        library.entry(for: book.bookURL)
+    }
+
+    private var listenedSummary: String {
+        guard let entry = historyEntry else { return "未收听" }
+        if entry.position > 1 {
+            return "第 \(entry.episodeIndex + 1) 集 \(formatPlaybackTime(entry.position))"
+        }
+        return "第 \(entry.episodeIndex + 1) 集"
     }
 
     var body: some View {
@@ -45,6 +53,9 @@ struct DetailView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         header
+                        if let entry = historyEntry {
+                            resumeBar(entry)
+                        }
                         stats
                         intro
                         if loading {
@@ -133,13 +144,72 @@ struct DetailView: View {
         }
     }
 
+    // MARK: 断点继续播放条
+
+    private func resumeBar(_ entry: LibraryStore.HistoryEntry) -> some View {
+        Button {
+            resumeBook(entry)
+        } label: {
+            HStack(spacing: 10) {
+                if player.isResuming {
+                    ProgressView().scaleEffect(0.8).tint(Theme.text1)
+                } else {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(Theme.text1)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("继续播放")
+                        .font(Theme.meta)
+                        .foregroundColor(Theme.text1)
+                    Text(entry.progressSummary)
+                        .font(Theme.caption)
+                        .foregroundColor(Theme.text1.opacity(0.85))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Theme.text1.opacity(0.8))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                    .fill(Theme.accent)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(player.isResuming)
+    }
+
+    private func resumeBook(_ entry: LibraryStore.HistoryEntry) {
+        if !detail.episodes.isEmpty {
+            if !entry.episodeURL.isEmpty,
+               let byURL = detail.episodes.firstIndex(where: { $0.url == entry.episodeURL }) {
+                player.play(book: book, episodes: detail.episodes, startAt: byURL, startPosition: entry.position)
+                Task { await fillQueueInBackground() }
+                return
+            }
+            if entry.episodeIndex >= 0, entry.episodeIndex < detail.episodes.count {
+                player.play(book: book, episodes: detail.episodes, startAt: entry.episodeIndex, startPosition: entry.position)
+                Task { await fillQueueInBackground() }
+                return
+            }
+        }
+        Task { await player.resume(entry) }
+    }
+
     // MARK: 三列统计（真数据）
 
     private var stats: some View {
         HStack(spacing: 0) {
             statColumn(value: detail.episodes.isEmpty ? "—" : "\(detail.episodes.count)", label: "章节数")
             statColumn(
-                value: listenedIndex.map { "第 \($0 + 1) 集" } ?? "未收听",
+                value: listenedSummary,
                 label: "上次听到"
             )
             statColumn(value: source?.name ?? "—", label: "来源")
@@ -243,7 +313,16 @@ struct DetailView: View {
                     episodes: detail.episodes,
                     currentIndex: isCurrentBook ? player.index : nil,
                     onSelect: { index in
-                        player.play(book: book, episodes: detail.episodes, startAt: index)
+                        let savedPos: Double
+                        if let entry = historyEntry,
+                           !(isCurrentBook && player.index == index),
+                           entry.position > 1,
+                           (entry.episodeIndex == index || (!entry.episodeURL.isEmpty && detail.episodes.indices.contains(index) && detail.episodes[index].url == entry.episodeURL)) {
+                            savedPos = entry.position
+                        } else {
+                            savedPos = 0
+                        }
+                        player.play(book: book, episodes: detail.episodes, startAt: index, startPosition: savedPos)
                         // 起播不等待；剩余目录后台补齐（否则「下一集」会卡在第一页末尾）
                         Task { await fillQueueInBackground() }
                     },
