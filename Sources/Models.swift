@@ -77,6 +77,9 @@ protocol BookSource: AnyObject, Identifiable {
     /// 播放这个源的音频时需要的额外请求头（不少站的 CDN 有 Referer 防盗链）
     func audioHeaders(for episode: Episode) -> [String: String]
 
+    /// 是否通过 AVURLAsset 原生透传请求头进行流式播放（支持 Range 拖动；默认 false 保持旧源走 PlaybackTemp）
+    var streamsWithHeaders: Bool { get }
+
     /// 需要验证时的验证页地址
     func verificationURL(keyword: String) -> URL?
 }
@@ -95,6 +98,7 @@ extension BookSource {
         return EpisodePage(episodes: detail.episodes, detail: detail, nextPage: nil)
     }
     func audioHeaders(for episode: Episode) -> [String: String] { [:] }
+    var streamsWithHeaders: Bool { false }
     func verificationURL(keyword: String) -> URL? { nil }
 }
 

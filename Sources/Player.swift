@@ -114,9 +114,9 @@ final class PlayerEngine: ObservableObject {
         do {
             // 已经缓存过（旧版本留下的）就直接放本地文件
             let localURL = CacheManager.shared.localURL(for: ep.url)
-            let url: URL
+            let item: AVPlayerItem
             if let localURL {
-                url = localURL
+                item = AVPlayerItem(url: localURL)
             } else {
                 // 解析音频地址必须带超时（源站那一跳卡住时，没超时就会永远 await，
                 // 界面表现为"点进去没声音"且不报错）；也必须 offMain，否则页面解析会冻住主线程。
@@ -125,19 +125,33 @@ final class PlayerEngine: ObservableObject {
                 }
                 let headers = src.audioHeaders(for: ep)
                 if headers.isEmpty {
-                    url = remote
+                    item = AVPlayerItem(url: remote)
+                } else if src.streamsWithHeaders {
+                    // 115 等支持 Range 的云盘直链：通过 AVURLAsset 注入同源请求头，保留原生流式播放与进度条拖动能力
+                    var options: [String: Any] = [
+                        "AVURLAssetHTTPHeaderFieldsKey": headers
+                    ]
+                    if let ua = headers.first(where: { $0.key.caseInsensitiveCompare("User-Agent") == .orderedSame })?.value,
+                       !ua.isEmpty {
+                        options["AVURLAssetHTTPUserAgentKey"] = ua
+                    }
+                    if let cookieStr = headers.first(where: { $0.key.caseInsensitiveCompare("Cookie") == .orderedSame })?.value {
+                        let cookies = Self.httpCookies(from: cookieStr, for: remote)
+                        if !cookies.isEmpty {
+                            options[AVURLAssetHTTPCookiesKey] = cookies
+                        }
+                    }
+                    let asset = AVURLAsset(url: remote, options: options)
+                    item = AVPlayerItem(asset: asset)
                 } else {
-                    // 带请求头的 CDN 不能用 AVURLAssetHTTPHeaderFieldsKey —— 那是**私有键，iOS 会忽略**。
-                    // 实测有听网的 CDN 不带 Referer 直接回 HTTP 400，于是 AVPlayer 静默失败。
-                    // 改成先用 URLSession（带头）取到临时文件再本地播：**请求不比在线播多**（一次 GET 拿整段），
-                    // 而且换集就删、不进「缓存管理」的占用（它不是缓存，是播放中转）。
-                    url = try await withTimeout(seconds: 180) {
+                    // 带请求头的 CDN（如部分网页源防盗链）走中转临时文件，避免影响原有书源播放。
+                    let tempURL = try await withTimeout(seconds: 180) {
                         try await PlaybackTemp.fetch(remote, headers: headers)
                     }
+                    item = AVPlayerItem(url: tempURL)
                 }
             }
             configureAudioSession()
-            let item = AVPlayerItem(url: url)
             observeItemFailures(item)
             if player == nil {
                 player = AVPlayer(playerItem: item)
@@ -246,6 +260,31 @@ final class PlayerEngine: ObservableObject {
 
     /// AVPlayerItem 的失败通知句柄（换集时先撤掉旧的）
     private var itemObservers: [NSObjectProtocol] = []
+    private var itemStatusObservation: NSKeyValueObservation?
+
+    private static func httpCookies(from cookieHeader: String, for url: URL) -> [HTTPCookie] {
+        guard let host = url.host, !host.isEmpty else { return [] }
+        let domain = host.hasSuffix(".115.com") ? ".115.com" : host
+        var out: [HTTPCookie] = []
+        for part in cookieHeader.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !value.isEmpty else { continue }
+            let props: [HTTPCookiePropertyKey: Any] = [
+                .domain: domain,
+                .path: "/",
+                .name: name,
+                .value: value,
+                .secure: url.scheme?.lowercased() == "https"
+            ]
+            if let c = HTTPCookie(properties: props) {
+                out.append(c)
+            }
+        }
+        return out
+    }
 
     /// 把 AVPlayer 的**播放失败显示出来**。
     /// 以前这里什么都没有：带 Referer 防盗链的源明明取到了地址，却被 CDN 拒（HTTP 400），
@@ -253,6 +292,15 @@ final class PlayerEngine: ObservableObject {
     private func observeItemFailures(_ item: AVPlayerItem) {
         for token in itemObservers { NotificationCenter.default.removeObserver(token) }
         itemObservers = []
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard let self, observed.status == .failed else { return }
+            let why = observed.error?.localizedDescription ?? "加载失败"
+            Task { @MainActor in
+                self.errorText = "播放失败：\(why)"
+                self.isPlaying = false
+            }
+        }
         let names: [Notification.Name] = [.AVPlayerItemFailedToPlayToEndTime, .AVPlayerItemNewErrorLogEntry]
         for name in names {
             let token = NotificationCenter.default.addObserver(forName: name, object: item, queue: .main) { [weak self] note in

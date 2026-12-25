@@ -220,18 +220,19 @@ enum HTTPClient {
     }
 
     /// 判断直链是不是音频（取前 1KB 看状态码与 Content-Type）
-    static func isPlayableAudio(_ urlString: String, referer: String? = nil) async -> (Bool, String) {
+    static func isPlayableAudio(_ urlString: String, referer: String? = nil, extraHeaders: [String: String] = [:]) async -> (Bool, String) {
         guard let url = URL(string: urlString) else { return (false, "链接无效") }
         var req = URLRequest(url: url)
         req.setValue("bytes=0-1024", forHTTPHeaderField: "Range")
         req.setValue(mobileUA, forHTTPHeaderField: "User-Agent")
         if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
+        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
         guard let (data, resp) = try? await session.data(for: req), let http = resp as? HTTPURLResponse else {
             return (false, "请求失败")
         }
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         let ok = [200, 206].contains(http.statusCode) &&
-            (ct.contains("audio") || ct.contains("mpeg") || ct.contains("m4a") || ct.contains("octet-stream") || data.starts(with: [0x49, 0x44, 0x33]))
+            (ct.contains("audio") || ct.contains("mpeg") || ct.contains("m4a") || ct.contains("mp4") || ct.contains("octet-stream") || data.starts(with: [0x49, 0x44, 0x33]))
         return (ok, "HTTP \(http.statusCode) \(ct)")
     }
 

@@ -24,7 +24,8 @@ swiftc \
   -whole-module-optimization \
   -parse-as-library \
   -framework SwiftUI -framework AVFoundation -framework MediaPlayer \
-  -framework WebKit -framework CryptoKit \
+  -framework WebKit -framework CryptoKit -framework CoreImage \
+  -framework Security -framework UIKit \
   Sources/*.swift \
   -o "$BUILD/Payload/$APP.app/$APP"
 

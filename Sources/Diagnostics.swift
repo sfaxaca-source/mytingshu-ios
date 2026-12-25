@@ -87,8 +87,9 @@ final class Diagnostics: ObservableObject {
                 guard let ep = d.episodes.first else { throw SourceError.parse("章节为空") }
                 let audio = try await withTimeout(seconds: 30) { try await offMain { try await s.audioURL(for: ep) } }
                 log += " · 取到音频地址"
-                let referer = s.audioHeaders(for: ep)["Referer"]
-                let (playable, info) = await HTTPClient.isPlayableAudio(audio.absoluteString, referer: referer)
+                let audioHeaders = s.audioHeaders(for: ep)
+                let referer = audioHeaders["Referer"]
+                let (playable, info) = await HTTPClient.isPlayableAudio(audio.absoluteString, referer: referer, extraHeaders: audioHeaders)
                 log += playable ? " · 试听 \(info)" : " · 试听失败 \(info)"
                 rows[i].ok = playable
                 rows[i].detail = log

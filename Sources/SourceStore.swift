@@ -35,7 +35,8 @@ final class SourceStore: ObservableObject {
     /// 抓站源（22听书/书音FM/酷我/爱听书/13听/乐听/恋听/29听…）一律不打包进 App，
     /// 全部通过「设置 → 导入书源」用订阅地址或粘贴 JSON 在线导入 —— App 本身只是个播放器外壳。
     let native: [any BookSource] = [
-        AbsSource()
+        AbsSource(),
+        Pan115Source()
     ]
 
     /// 合并所有源并按 id 去重，优先级：原生源 > 订阅导入的 > 内置打包的

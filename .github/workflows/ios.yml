@@ -36,8 +36,13 @@ jobs:
           test -f ipa_check/Payload/MyTingShu.app/Info.plist || { echo "缺 Info.plist"; exit 1; }
           echo "产物自检通过"
 
-      # 不再 upload-artifact：同一个 IPA 以前既传 artifact 又发 Release，artifact 那份没人下。
-      # 特性分支只要"编译能过"这个信号即可；要装机就合到 main 走 Release（手机上直接下）。
+      - name: 上传 IPA 产物（Actions Artifacts）
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyTingShu-ios
+          path: build/MyTingShu.ipa
+          if-no-files-found: error
+
       - name: 发到 Release（仅 main，手机可直接下载）
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2

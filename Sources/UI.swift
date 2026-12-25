@@ -174,6 +174,7 @@ struct SettingsView: View {
     @State private var showImport = false
     @State private var showDiag = false
     @State private var showAbs = false
+    @State private var showPan115 = false
     @State private var importText = ""
     @State private var importURL = ""
     @State private var importMsg = ""
@@ -195,6 +196,9 @@ struct SettingsView: View {
                             Spacer()
                             if src.id == AbsSource.sourceId {
                                 Button("配置") { showAbs = true }
+                                    .font(.footnote)
+                            } else if src.id == Pan115Source.sourceId {
+                                Button("配置") { showPan115 = true }
                                     .font(.footnote)
                             }
                             Toggle("", isOn: Binding(
@@ -243,6 +247,7 @@ struct SettingsView: View {
             .sheet(isPresented: $showImport) { importSheet }
             .sheet(isPresented: $showDiag) { DiagnosticsView() }
             .sheet(isPresented: $showAbs) { AbsConfigSheet() }
+            .sheet(isPresented: $showPan115) { Pan115ConfigSheet() }
         }
     }
 
