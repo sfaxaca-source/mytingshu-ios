@@ -1,0 +1,33 @@
+workflows:
+  build-ios-ipa:
+    name: Build MyTingShu IPA (Unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+    scripts:
+      - name: Install ldid (optional pseudo-signing)
+        script: |
+          brew install ldid || true
+      - name: Compile and package IPA
+        script: |
+          bash build_ipa.sh
+      - name: Verify Mach-O binary
+        script: |
+          cd build
+          rm -rf ipa_check && mkdir ipa_check
+          unzip -o -q MyTingShu.ipa -d ipa_check
+          python3 ../tools/check_macho.py ipa_check/Payload/MyTingShu.app/MyTingShu | tee /tmp/macho.txt
+          grep -q "MH_EXECUTE" /tmp/macho.txt
+          grep -q "arm64" /tmp/macho.txt
+          grep -q "LC_MAIN" /tmp/macho.txt
+          test -f ipa_check/Payload/MyTingShu.app/Info.plist
+          echo "IPA verification passed"
+    artifacts:
+      - build/MyTingShu.ipa
